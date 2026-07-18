@@ -1,0 +1,100 @@
+id: wp2shell-batch-exposure-v2
+
+info:
+  name: WordPress wp2shell Exposure v2 (CVE-2026-63030, CVE-2026-60137)
+  author: zephrsec
+  severity: critical
+  description: >
+    Non-destructive detection for the wp2shell WordPress core RCE chain.
+    Fingerprints the core version via the homepage generator tag or
+    readme.html, and confirms the REST /batch/v1 route responds to an
+    empty-body probe. Sends no exploit payload and no batched sub-requests.
+  reference:
+    - https://slcyber.io/research-center/wp2shell-pre-authentication-rce-in-wordpress-core/
+    - https://blog.cloudflare.com/wordpress-vulnerabilities/
+  classification:
+    cve-id: CVE-2026-63030,CVE-2026-60137
+  tags: wordpress,cve2026,rce,sqli,wp2shell
+
+http:
+  - raw:
+      - |
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+      - |
+        GET /readme.html HTTP/1.1
+        Host: {{Hostname}}
+      - |
+        POST /?rest_route=/batch/v1 HTTP/1.1
+        Host: {{Hostname}}
+        Content-Type: application/json
+
+        {}
+      - |
+        GET /wp-json/ HTTP/1.1
+        Host: {{Hostname}}
+
+    req-condition: true
+    redirects: true
+
+    extractors:
+      - type: regex
+        name: wp_version_home
+        part: body_1
+        group: 1
+        regex:
+          - 'name="generator" content="WordPress ([0-9.]+(?:-\w+\d*)?)"'
+      - type: regex
+        name: wp_version_readme
+        part: body_2
+        group: 1
+        regex:
+          - 'Version\s+([0-9.]+(?:-\w+\d*)?)'
+
+    matchers-condition: and
+    matchers:
+      - type: dsl
+        name: affected-version
+        dsl:
+          - >-
+            compare_versions(wp_version_home, ">=6.9.0", "<6.9.5") ||
+            compare_versions(wp_version_home, ">=7.0.0", "<7.0.2") ||
+            compare_versions(wp_version_home, ">=6.8.0", "<6.8.6") ||
+            compare_versions(wp_version_readme, ">=6.9.0", "<6.9.5") ||
+            compare_versions(wp_version_readme, ">=7.0.0", "<7.0.2") ||
+            compare_versions(wp_version_readme, ">=6.8.0", "<6.8.6")
+      - type: word
+        name: batch-route-confirmed
+        part: body_3
+        words:
+          - '"rest_missing_callback_param"'
+          - '"rest_invalid_param"'
+        condition: or
+
+  # Companion signal only (not a matcher condition): if the main template
+  # matches an affected version but this one shows the batch route blocked
+  # while /wp-json/ still works, treat the host as likely-mitigated rather
+  # than unpatched. Run alongside the template above and diff results.
+  - raw:
+      - |
+        POST /?rest_route=/batch/v1 HTTP/1.1
+        Host: {{Hostname}}
+        Content-Type: application/json
+
+        {}
+      - |
+        GET /wp-json/ HTTP/1.1
+        Host: {{Hostname}}
+
+    req-condition: true
+    matchers-condition: and
+    matchers:
+      - type: dsl
+        name: batch-route-blocked
+        dsl:
+          - 'status_code_1 == 403 || status_code_1 == 404 || status_code_1 == 406 || status_code_1 == 451'
+      - type: word
+        name: rest-api-still-up
+        part: body_2
+        words:
+          - '"name"'
